@@ -1,10 +1,16 @@
+import os
 import unittest
+from unittest import mock
 
 from rtp_llm.aios.kmonitor.python_client.kmonitor.kmonitor import KMonitor, MetricTypes
 from rtp_llm.aios.kmonitor.python_client.kmonitor.metrics.metric_factory import (
     MetricFactory,
 )
-from rtp_llm.aios.kmonitor.python_client.kmonitor.report_worker import report_worker
+from rtp_llm.aios.kmonitor.python_client.kmonitor.report_worker import (
+    ReportWorker,
+    report_worker,
+)
+from rtp_llm.aios.kmonitor.python_client.kmonitor.utils.hippo_helper import HippoHelper
 
 
 class KmonTest(unittest.TestCase):
@@ -13,6 +19,54 @@ class KmonTest(unittest.TestCase):
 
     def tearDown(self):
         pass
+
+    def test_hippo_tags_include_cluster_from_env(self) -> None:
+        with mock.patch.dict(
+            os.environ, {"SHENNONG_TAG_CLUSTER": "ASI_SH_HHPAI_EA120_02"}, clear=True
+        ), mock.patch.object(HippoHelper, "is_hippo_env", return_value=True):
+            tags = HippoHelper.get_hippo_tags()
+        self.assertEqual(tags["cluster"], "ASI_SH_HHPAI_EA120_02")
+
+        with mock.patch.dict(
+            os.environ, {"HIPPO_CLUSTER": "zjk_cluster"}, clear=True
+        ):
+            self.assertEqual(HippoHelper.get_cluster(), "zjk_cluster")
+
+    def test_injected_report_worker_and_before_report_callbacks(self) -> None:
+        sentinel = lambda: {"global": "kept"}  # noqa: E731
+        orig_before_report = report_worker.before_report
+        report_worker.before_report = sentinel
+        try:
+            with mock.patch.object(
+                HippoHelper, "is_hippo_env", return_value=False
+            ), mock.patch.object(ReportWorker, "start"):
+                isolated = ReportWorker(lifecycle_name="test-isolated-worker")
+            isolated.flume = mock.Mock()
+            isolated.before_report = lambda: {"a": "1"}
+            isolated.register_before_report(lambda: {"b": "2"})
+
+            kmon = KMonitor({"tag_x": "xx"}, worker=isolated)
+            self.assertIs(kmon.report_worker, isolated)
+            self.assertIs(report_worker.before_report, sentinel)
+
+            metric = kmon.register_gauge_metric("isolated_metric")
+            metric.report(3.0)
+            isolated.do_report()
+
+            isolated.flume.send_batch.assert_called_once()
+            sent_events = isolated.flume.send_batch.call_args.args[0]
+            self.assertEqual(len(sent_events), 1)
+            body = sent_events[0].body.decode("utf-8")
+            self.assertIn("a=1", body)
+            self.assertIn("b=2", body)
+            self.assertIn("tag_x=xx", body)
+
+            isolated.register_before_report(lambda: None)
+            metric.report(4.0)
+            isolated.do_report()
+            self.assertEqual(isolated.flume.send_batch.call_count, 1)
+        finally:
+            report_worker.before_report = orig_before_report
 
     def test_qps_metric(self) -> None:
         metric = MetricFactory.create_metric(MetricTypes.ACC_METRIC, "test", {})
