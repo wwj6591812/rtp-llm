@@ -1,4 +1,5 @@
 import os
+import threading
 import unittest
 from unittest import mock
 
@@ -67,6 +68,37 @@ class KmonTest(unittest.TestCase):
             self.assertEqual(isolated.flume.send_batch.call_count, 1)
         finally:
             report_worker.before_report = orig_before_report
+
+    def test_new_allocated_report_worker_without_init_supports_do_report_and_callbacks(
+        self,
+    ) -> None:
+        worker = ReportWorker.__new__(ReportWorker)
+        worker._runtime_tag_keys = set()
+        worker._runtime_tags = {}
+        worker.metrics = {}
+        worker.metric_lock = threading.Lock()
+        worker.report_lock = threading.Lock()
+        worker.before_report = lambda: {"is_serving": "true"}
+        worker.flume = mock.Mock()
+
+        metric = MetricFactory.create_metric(
+            MetricTypes.GAUGE_METRIC, "bare_worker_metric", {}
+        )
+        worker.register_metric(metric)
+        metric.report(1.0)
+        worker.do_report()
+
+        worker.flume.send_batch.assert_called_once()
+        first_body = worker.flume.send_batch.call_args.args[0][0].body.decode("utf-8")
+        self.assertIn("is_serving=true", first_body)
+
+        worker.register_before_report(lambda: {"extra": "ok"})
+        metric.report(2.0)
+        worker.do_report()
+        self.assertEqual(worker.flume.send_batch.call_count, 2)
+        second_body = worker.flume.send_batch.call_args.args[0][0].body.decode("utf-8")
+        self.assertIn("is_serving=true", second_body)
+        self.assertIn("extra=ok", second_body)
 
     def test_qps_metric(self) -> None:
         metric = MetricFactory.create_metric(MetricTypes.ACC_METRIC, "test", {})

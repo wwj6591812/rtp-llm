@@ -124,14 +124,19 @@ class ReportWorker(object):
         self, callback: Callable[[], Optional[Dict[str, str]]]
     ) -> None:
         with self.report_lock:
-            if callback not in self._before_report_callbacks:
-                self._before_report_callbacks.append(callback)
+            callbacks = getattr(self, "_before_report_callbacks", None)
+            if callbacks is None:
+                callbacks = []
+                self._before_report_callbacks = callbacks
+            if callback not in callbacks:
+                callbacks.append(callback)
 
     def _collect_dynamic_tags(self) -> Optional[Dict[str, str]]:
         callbacks: List[Callable[[], Optional[Dict[str, str]]]] = []
-        if self.before_report is not None:
-            callbacks.append(self.before_report)
-        callbacks.extend(self._before_report_callbacks)
+        before_report = getattr(self, "before_report", None)
+        if before_report is not None:
+            callbacks.append(before_report)
+        callbacks.extend(getattr(self, "_before_report_callbacks", None) or ())
         merged: Dict[str, str] = {}
         for callback in callbacks:
             tags = callback()
