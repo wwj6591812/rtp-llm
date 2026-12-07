@@ -100,6 +100,25 @@ class KmonTest(unittest.TestCase):
         self.assertIn("is_serving=true", second_body)
         self.assertIn("extra=ok", second_body)
 
+        self.assertIsNone(ReportWorker._before_report_callbacks)
+        bare = ReportWorker.__new__(ReportWorker)
+        bare._runtime_tag_keys = set()
+        bare._runtime_tags = {}
+        bare.metrics = {}
+        bare.metric_lock = threading.Lock()
+        bare.report_lock = threading.Lock()
+        bare.flume = mock.Mock()
+        bare_metric = MetricFactory.create_metric(
+            MetricTypes.GAUGE_METRIC, "bare_worker_no_before_report", {}
+        )
+        bare.register_metric(bare_metric)
+        bare_metric.report(3.0)
+        bare.do_report()
+        bare.flume.send_batch.assert_called_once()
+        bare_body = bare.flume.send_batch.call_args.args[0][0].body.decode("utf-8")
+        self.assertNotIn("is_serving=true", bare_body)
+        self.assertNotIn("extra=ok", bare_body)
+
     def test_qps_metric(self) -> None:
         metric = MetricFactory.create_metric(MetricTypes.ACC_METRIC, "test", {})
         metric.report(1, {"key": "v1"})

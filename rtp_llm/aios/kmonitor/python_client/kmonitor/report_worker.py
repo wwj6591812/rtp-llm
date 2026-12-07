@@ -25,6 +25,11 @@ _ReportWorker__REPORT_KMONITOR_KEYVALUE_SEP = "^"
 
 
 class ReportWorker(object):
+    before_report: Optional[Callable[[], Optional[Dict[str, str]]]] = None
+    _before_report_callbacks: Optional[
+        List[Callable[[], Optional[Dict[str, str]]]]
+    ] = None
+
     def __init__(
         self,
         *args,
@@ -42,12 +47,8 @@ class ReportWorker(object):
         self.metrics: Dict[str, MetricBase] = {}
         self.metric_lock: Lock = Lock()
         self.report_lock: Lock = Lock()
-        self.before_report: Optional[Callable[[], Optional[Dict[str, str]]]] = (
-            before_report
-        )
-        self._before_report_callbacks: List[
-            Callable[[], Optional[Dict[str, str]]]
-        ] = []
+        self.before_report = before_report
+        self._before_report_callbacks = []
         self.started = False
         self._report_thread: Thread | None = None
         self.flume = None
@@ -124,19 +125,17 @@ class ReportWorker(object):
         self, callback: Callable[[], Optional[Dict[str, str]]]
     ) -> None:
         with self.report_lock:
-            callbacks = getattr(self, "_before_report_callbacks", None)
-            if callbacks is None:
-                callbacks = []
-                self._before_report_callbacks = callbacks
-            if callback not in callbacks:
-                callbacks.append(callback)
+            if self._before_report_callbacks is None:
+                self._before_report_callbacks = []
+            if callback not in self._before_report_callbacks:
+                self._before_report_callbacks.append(callback)
 
     def _collect_dynamic_tags(self) -> Optional[Dict[str, str]]:
         callbacks: List[Callable[[], Optional[Dict[str, str]]]] = []
-        before_report = getattr(self, "before_report", None)
-        if before_report is not None:
-            callbacks.append(before_report)
-        callbacks.extend(getattr(self, "_before_report_callbacks", None) or ())
+        if self.before_report is not None:
+            callbacks.append(self.before_report)
+        if self._before_report_callbacks:
+            callbacks.extend(self._before_report_callbacks)
         merged: Dict[str, str] = {}
         for callback in callbacks:
             tags = callback()
